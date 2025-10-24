@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>（Pyodide版）农历/阳历生日重合年份计算器</title>
+  <meta name="description" content="在浏览器里直接跑 Python（Pyodide + lunardate）。从出生年起算到 2099。" />
+  <style>
+    :root{ --bg:#0b1020; --panel:#111833; --accent:#6aa3ff; --text:#eaf1ff; --muted:#95a1c4;}
+    *{box-sizing:border-box}
+    body{margin:0;background:radial-gradient(1200px 600px at 80% -10%, #1a2247 0%, #0b1020 45%) no-repeat,var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial}
+    .wrap{max-width:960px;margin:40px auto;padding:0 16px}
+    h1{font-size:22px;margin:0 0 8px}
+    p.lead{color:var(--muted);margin:0 0 14px}
+    .card{background:linear-gradient(180deg,#121a37, #0e1530);border:1px solid #24305e;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+    .card .inner{padding:16px}
+    .row{display:flex;flex-wrap:wrap;gap:12px}
+    .row > *{flex:1 1 220px}
+    fieldset{border:1px solid #253162;border-radius:12px;padding:12px;margin:12px 0}
+    legend{padding:0 6px;color:var(--muted)}
+    label{display:inline-flex;align-items:center;gap:6px;margin-right:14px}
+    select,button{background:#0d142b;color:var(--text);border:1px solid #2a3b7a;border-radius:10px;padding:8px 10px;font-size:15px}
+    select:focus,button:focus{outline:2px solid #3656b8;outline-offset:1px}
+    button{cursor:pointer}
+    button.primary{background:linear-gradient(180deg,#2a4ae2,#1e3abf);border-color:#2e44c9}
+    button.ghost{background:transparent}
+    .hidden{display:none !important}
+    .muted{color:var(--muted)}
+    .note{font-size:13px;color:var(--muted)}
+    .result{min-height:140px;white-space:pre-wrap;background:#0b1226;border-radius:12px;border:1px dashed #27407d;padding:12px}
+    .status{font-size:12px;margin-left:8px}
+  </style>
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.24.1/full/pyodide.js"></script>
+</head>
+<body>
+  <div class="wrap">
+    <h1>（Pyodide版）农历/阳历生日重合年份计算器 <span id="status" class="status">准备中…</span></h1>
+    <p class="lead">从<b>出生年</b>起，计算到 <b>2099</b>（<code>lunardate</code> 上限）之间“农历生日 = 阳历生日”的所有年份。</p>
+    <div class="card">
+      <div class="inner">
+        <fieldset><legend>输入类型</legend>
+          <label><input type="radio" name="type" value="solar" checked> 阳历 / 公历</label>
+          <label><input type="radio" name="type" value="lunar"> 农历（可选闰月）</label>
+        </fieldset>
+        <div class="row">
+          <fieldset id="solarBox"><legend>阳历生日（出生年）</legend>
+            <div class="row">
+              <div><div class="muted">年</div><select id="sy"></select></div>
+              <div><div class="muted">月</div><select id="sm"></select></div>
+              <div><div class="muted">日</div><select id="sd"></select></div>
+            </div>
+          </fieldset>
+          <fieldset id="lunarBox" class="hidden"><legend>农历生日（出生年）</legend>
+            <div class="row">
+              <div><div class="muted">年</div><select id="ly"></select></div>
+              <div><div class="muted">月</div><select id="lm"></select></div>
+              <div><div class="muted">日</div><select id="ld"></select></div>
+              <div><div class="muted">闰月</div><label><input type="checkbox" id="leap"> 是闰月</label></div>
+            </div>
+          </fieldset>
+        </div>
+        <fieldset><legend>闰月处理策略（当你的出生月为闰月时生效）</legend>
+          <select id="leapMode">
+            <option value="auto">自动（有闰用闰，无闰用平）</option>
+            <option value="strict">严格闰（每年必须闰）</option>
+            <option value="non_strict">从不闰（总用平月）</option>
+          </select>
+        </fieldset>
+        <div class="row" style="margin:12px 0 8px">
+          <button class="primary" id="btnGo" disabled>计算</button>
+          <button class="ghost" id="btnCopy">复制结果</button>
+          <button class="ghost" id="btnClear">清空</button>
+        </div>
+        <div class="result" id="out">首次打开需要加载 Python 运行时（8–10MB）与依赖（几 KB）。</div>
+        <div class="note">如果你需要算到 2100，请使用下面附带的“纯 JS 版（到 2100）”。</div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const INPUT_MIN=1900, INPUT_MAX=2099;
+const CN_MONTHS=["正月","二月","三月","四月","五月","六月","七月","八月","九月","十月","冬月","腊月"];
+const CN_DAYS=["初一","初二","初三","初四","初五","初六","初七","初八","初九","初十","十一","十二","十三","十四","十五","十六","十七","十八","十九","二十","廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"];
+
+const statusEl=document.getElementById("status");
+const out=document.getElementById("out");
+const solarBox=document.getElementById("solarBox");
+const lunarBox=document.getElementById("lunarBox");
+const sy=document.getElementById("sy"), sm=document.getElementById("sm"), sd=document.getElementById("sd");
+const ly=document.getElementById("ly"), lm=document.getElementById("lm"), ld=document.getElementById("ld"), leap=document.getElementById("leap");
+const leapMode=document.getElementById("leapMode");
+const btnGo=document.getElementById("btnGo"), btnCopy=document.getElementById("btnCopy"), btnClear=document.getElementById("btnClear");
+
+function pad2(n){return (n<10?'0':'')+n}
+function setOptions(sel,arr,to){sel.innerHTML="";arr.forEach(v=>{const o=document.createElement("option");Array.isArray(v)?(o.value=v[0],o.textContent=v[1]):(o.value=v,o.textContent=v);sel.appendChild(o)});if(to!==undefined)sel.value=to}
+function daysInMonth(y,m){return new Date(y,m,0).getDate()}
+function refreshSolarDays(){const y=+sy.value,m=+sm.value;setOptions(sd,Array.from({length:daysInMonth(y,m)},(_,i)=>pad2(i+1)),"02")}
+setOptions(sy,Array.from({length:INPUT_MAX-INPUT_MIN+1},(_,i)=>INPUT_MIN+i),2000);
+setOptions(sm,Array.from({length:12},(_,i)=>pad2(i+1)),"09"); refreshSolarDays();
+sm.addEventListener("change",refreshSolarDays); sy.addEventListener("change",refreshSolarDays);
+setOptions(ly,Array.from({length:INPUT_MAX-INPUT_MIN+1},(_,i)=>INPUT_MIN+i),2000);
+setOptions(lm,CN_MONTHS.map((t,i)=>[i+1,t]),8);
+setOptions(ld,CN_DAYS.map((t,i)=>[i+1,t]),5);
+Array.from(document.querySelectorAll('input[name="type"]')).forEach(r=>r.addEventListener("change",()=>{
+  const t=document.querySelector('input[name="type"]:checked').value;
+  if(t==="solar"){solarBox.classList.remove("hidden");lunarBox.classList.add("hidden");}else{lunarBox.classList.remove("hidden");solarBox.classList.add("hidden");}
+}));
+function show(msg){out.textContent=msg}
+function append(msg){out.textContent+=msg}
+
+// 初始化 Pyodide + 安装 lunardate
+let pyodide;
+(async () => {
+  try{
+    statusEl.textContent="加载 Python 运行时中…";
+    pyodide = await loadPyodide({indexURL: "https://cdn.jsdelivr.net/pyodide/v0.24.1/full/"});
+    statusEl.textContent="安装依赖中（lunardate）…";
+    await pyodide.loadPackage("micropip");
+    await pyodide.runPythonAsync(`
+import micropip
+await micropip.install("lunardate==0.2.0")
+`);
+    statusEl.textContent="编译脚本…";
+    await pyodide.runPythonAsync(PY_CODE);
+    statusEl.textContent="就绪 ✅";
+    btnGo.disabled = false;
+    show("运行就绪。请选择你的生日并点击“计算”。");
+  }catch(e){
+    statusEl.textContent="初始化失败 ❌";
+    show("初始化失败："+ (e && e.message ? e.message : String(e)));
+  }
+})();
+
+btnGo.addEventListener("click", async () => {
+  try{
+    const type=document.querySelector('input[name="type"]:checked').value;
+    const args= { type, leap_mode: leapMode.value };
+    if(type==="solar"){
+      args.solar = { y:+sy.value, m:+sm.value, d:+sd.value };
+    }else{
+      args.lunar = { y:+ly.value, m:+lm.value, d:+ld.value, is_leap: !!leap.checked };
+    }
+
+    const pyArgs = pyodide.toPy(args);
+    const pyFunc = pyodide.globals.get("compute_from_ui");
+    const pyResult = pyFunc(pyArgs);
+    // 有时返回值已经是 JS 字符串（无需 toJs），有时是 PyProxy：两种都兼容
+    const resultStr = (pyResult && typeof pyResult.toJs === "function") ? pyResult.toJs() : pyResult;
+    const result = JSON.parse(resultStr);
+    show(result.msg);
+
+    if (pyFunc && typeof pyFunc.destroy==="function") pyFunc.destroy();
+    if (pyArgs && typeof pyArgs.destroy==="function") pyArgs.destroy();
+    if (pyResult && typeof pyResult.destroy==="function") pyResult.destroy();
+  }catch(e){
+    show("出错：" + (e && e.message ? e.message : String(e)));
+  }
+});
+
+btnCopy.addEventListener("click", async () => {
+  const txt = out.textContent.trim(); if(!txt){show("没有可复制的内容。"); return;}
+  try{ await navigator.clipboard.writeText(txt); append("\\n\\n（已复制到剪贴板）"); }catch(_){ append("\\n\\n（复制失败）"); }
+});
+btnClear.addEventListener("click", () => show(""));
+</script>
+
+<script>
+const PY_CODE = `
+END_YEAR = 2099
+
+from dataclasses import dataclass
+from typing import Optional, List
+from datetime import date
+
+from lunardate import LunarDate
+
+@dataclass
+class Lunar:
+    year: int
+    month: int
+    day: int
+    is_leap: bool = False
+
+@dataclass
+class Solar:
+    year: int
+    month: int
+    day: int
+
+def solar_to_lunar(y:int,m:int,d:int) -> Lunar:
+    ld = LunarDate.fromSolarDate(y,m,d)
+    is_leap = bool(getattr(ld, "isLeapMonth", getattr(ld, "isLeap", 0)))
+    return Lunar(ld.year, ld.month, ld.day, is_leap)
+
+def lunar_to_solar(y:int,m:int,d:int,is_leap:bool) -> Optional[Solar]:
+    try:
+        g = LunarDate(y,m,d, int(is_leap)).toSolarDate()
+        return Solar(g.year, g.month, g.day)
+    except Exception:
+        return None
+
+def compute_years(birth_lunar:Lunar, birth_solar:Solar, leap_mode:str, start_year:int, end_year:int) -> List[int]:
+    target = (birth_solar.month, birth_solar.day)
+    lm, ld, leap_birth = birth_lunar.month, birth_lunar.day, birth_lunar.is_leap
+    out: List[int] = []
+    for y in range(start_year, end_year+1):
+        if leap_birth:
+            if leap_mode == "strict":
+                s = lunar_to_solar(y, lm, ld, True)
+                if s and (s.month, s.day) == target: out.append(y)
+            elif leap_mode == "auto":
+                s = lunar_to_solar(y, lm, ld, True)
+                if s is None:
+                    s = lunar_to_solar(y, lm, ld, False)
+                if s and (s.month, s.day) == target: out.append(y)
+            else:  # non_strict
+                s = lunar_to_solar(y, lm, ld, False)
+                if s and (s.month, s.day) == target: out.append(y)
+        else:
+            s = lunar_to_solar(y, lm, ld, False)
+            if s and (s.month, s.day) == target: out.append(y)
+    return out
+
+def compute_from_ui(cfg) -> str:
+    import json
+    try:
+        leap_mode = cfg.get("leap_mode", "auto")
+        typ = cfg.get("type")
+
+        if typ == "solar":
+            s = cfg["solar"]
+            y,m,d = int(s["y"]), int(s["m"]), int(s["d"])
+            date(y,m,d)  # validate
+            birth_solar = Solar(y,m,d)
+            birth_lunar = solar_to_lunar(y,m,d)
+            start_year = y
+        elif typ == "lunar":
+            L = cfg["lunar"]
+            y,m,d,is_leap = int(L["y"]), int(L["m"]), int(L["d"]), bool(L["is_leap"])
+            start_year = y
+            g = lunar_to_solar(y,m,d,is_leap)
+            used_leap = is_leap
+            if g is None and is_leap and leap_mode == "auto":
+                g = lunar_to_solar(y,m,d,False)
+                used_leap = False
+            if g is None:
+                return json.dumps({"ok": False, "msg": "该农历日期在该年无效（可能该年无此闰月或该月没有此日）。"})
+            birth_lunar = Lunar(y,m,d,used_leap)
+            birth_solar = Solar(g.year,g.month,g.day)
+        else:
+            return json.dumps({"ok": False, "msg": "未指定输入类型。"})
+
+        if start_year < 1900: start_year = 1900  # lunardate 下限
+        years = compute_years(birth_lunar, birth_solar, leap_mode, start_year, END_YEAR)
+        if years:
+            msg = f"计算范围：{start_year}–{END_YEAR}\\n与你的农历与阳历生日重合的年份：\\n" + ", ".join(map(str, years))
+        else:
+            msg = f"计算范围：{start_year}–{END_YEAR}\\n在该范围内没有重合年份。"
+        return json.dumps({"ok": True, "msg": msg})
+    except Exception as e:
+        return json.dumps({"ok": False, "msg": "出错：" + str(e)})
+`;
+</script>
+</body>
+</html>
